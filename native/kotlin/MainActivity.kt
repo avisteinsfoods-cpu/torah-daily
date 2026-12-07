@@ -15,6 +15,7 @@ class MainActivity : FlutterActivity() {
                         val json = call.argument<String>("json") ?: ""
                         Store.save(this, json)
                         ShabbatWidget.refreshAll(this)
+                        Lock.schedule(applicationContext)
                         Lock.maybeRun(applicationContext, false)
                         result.success(true)
                     }

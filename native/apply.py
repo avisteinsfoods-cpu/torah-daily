@@ -23,7 +23,8 @@ path = os.path.join(MAIN, 'AndroidManifest.xml')
 m = open(path, encoding='utf-8').read()
 perms = ('    <uses-permission android:name="android.permission.INTERNET"/>\n'
          '    <uses-permission android:name="android.permission.SET_WALLPAPER"/>\n'
-         '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>\n')
+         '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>\n'
+         '    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>\n')
 if 'SET_WALLPAPER' not in m:
     i = m.index('<application')
     m = m[:i] + perms + '    ' + m[i:]
@@ -34,6 +35,11 @@ receiver = ('        <receiver android:name=".ShabbatWidget" android:exported="f
             '            </intent-filter>\n'
             '            <meta-data android:name="android.appwidget.provider"'
             ' android:resource="@xml/shabbat_widget_info"/>\n'
+            '        </receiver>\n'
+            '        <receiver android:name=".DailyReceiver" android:exported="true">\n'
+            '            <intent-filter>\n'
+            '                <action android:name="android.intent.action.BOOT_COMPLETED"/>\n'
+            '            </intent-filter>\n'
             '        </receiver>\n')
 if 'ShabbatWidget' not in m:
     i = m.index('</application>')

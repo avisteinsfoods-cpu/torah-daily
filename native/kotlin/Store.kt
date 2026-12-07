@@ -9,6 +9,8 @@ import java.util.Locale
 
 data class Period(val title: String, val candles: Long, val havdalah: Long)
 
+data class Zmanim(val netz: Long, val sofTefillah: Long, val minchaGedola: Long, val shkiah: Long, val tzeit: Long)
+
 object Store {
     private const val NAME = "torah_daily_native"
 
@@ -38,6 +40,27 @@ object Store {
         if (arr.length() == 0) return ""
         val week = (seed / 604800000L).toInt()
         return arr.optString(((week % arr.length()) + arr.length()) % arr.length())
+    }
+
+    fun today(): String = SimpleDateFormat("yyyy-MM-dd", Locale.UK).format(Date())
+
+    fun zmanimToday(c: Context): Zmanim? {
+        val arr = data(c)?.optJSONArray("days") ?: return null
+        val key = today()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            if (o.optString("date") == key) {
+                return Zmanim(o.optLong("netz"), o.optLong("sofTefillah"), o.optLong("minchaGedola"),
+                    o.optLong("shkiah"), o.optLong("tzeit"))
+            }
+        }
+        return null
+    }
+
+    /** True from the morning of candle lighting day until havdalah. */
+    fun isShabbatMode(p: Period, now: Long = System.currentTimeMillis()): Boolean {
+        val day = SimpleDateFormat("yyyy-MM-dd", Locale.UK).format(Date(p.candles))
+        return (day == today() || now >= p.candles) && now < p.havdalah
     }
 
     fun location(c: Context): String = data(c)?.optString("location", "") ?: ""

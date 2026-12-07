@@ -84,6 +84,7 @@ class Hebcal {
         'https://www.hebcal.com/converter?cfg=json&gy=${d.year}&gm=${d.month}&gd=${d.day}&g2h=1');
     return {
       'day': json['hd'],
+      'month': json['hm'],
       'text': '${json['hd']} ${json['hm']} ${json['hy']}',
       'hebrew': json['hebrew'] ?? '',
     };

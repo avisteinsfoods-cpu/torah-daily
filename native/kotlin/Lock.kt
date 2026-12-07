@@ -23,6 +23,18 @@ import java.util.Calendar
 object Lock {
     private const val CHANNEL = "shabbat_reminder"
 
+    /** Wake up about once an hour so the lock screen and reminder stay current. */
+    fun schedule(c: Context) {
+        val am = c.getSystemService(Context.ALARM_SERVICE) as android.app.AlarmManager
+        val i = android.content.Intent(c, DailyReceiver::class.java)
+        val flags = if (Build.VERSION.SDK_INT >= 23)
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        else PendingIntent.FLAG_UPDATE_CURRENT
+        val pi = PendingIntent.getBroadcast(c, 2, i, flags)
+        am.setInexactRepeating(android.app.AlarmManager.RTC, System.currentTimeMillis() + 60000L,
+            android.app.AlarmManager.INTERVAL_HOUR, pi)
+    }
+
     fun maybeRun(c: Context, force: Boolean) {
         Thread {
             try {
@@ -30,7 +42,8 @@ object Lock {
                 val p = Store.next(c) ?: return@Thread
                 val prefs = Store.prefs(c)
                 if (d.optBoolean("autoWallpaper", false)) {
-                    val key = p.candles.toString() + "|" + d.optString("version", "")
+                    val mode = if (Store.isShabbatMode(p)) "shabbat" else "daily"
+                    val key = Store.today() + "|" + mode + "|" + d.optString("version", "")
                     if (force || prefs.getString("wpKey", "") != key) {
                         if (applyWallpaper(c)) prefs.edit().putString("wpKey", key).apply()
                     }
@@ -45,12 +58,12 @@ object Lock {
     fun applyWallpaper(c: Context): Boolean {
         if (Build.VERSION.SDK_INT < 24) return false
         val p = Store.next(c) ?: return false
-        val bmp = render(c, p)
+        val bmp = render(c, p, Store.isShabbatMode(p))
         WallpaperManager.getInstance(c).setBitmap(bmp, null, true, WallpaperManager.FLAG_LOCK)
         return true
     }
 
-    private fun render(c: Context, p: Period): Bitmap {
+    private fun render(c: Context, p: Period, shabbat: Boolean): Bitmap {
         val dm = c.resources.displayMetrics
         val w = dm.widthPixels
         val h = dm.heightPixels
@@ -82,18 +95,41 @@ object Lock {
         }
 
         val u = w / 100f
-        var y = h * 0.42f
-        text("שבת שלום", y, u * 8f, gold, serif)
-        y += u * 8f
-        text(p.title, y, u * 5f, Color.WHITE, serif)
-        y += u * 11f
-        text("CANDLE LIGHTING", y, u * 3.2f, soft)
-        y += u * 8f
-        text(Store.dayTime(p.candles), y, u * 7.5f, Color.WHITE, Typeface.DEFAULT_BOLD)
-        y += u * 9f
-        text("SHABBAT ENDS", y, u * 3.2f, soft)
-        y += u * 8f
-        text(Store.dayTime(p.havdalah), y, u * 7.5f, Color.WHITE, Typeface.DEFAULT_BOLD)
+        var y = h * 0.40f
+        if (shabbat) {
+            text("שבת שלום", y, u * 8f, gold, serif)
+            y += u * 8f
+            text(p.title, y, u * 5f, Color.WHITE, serif)
+            y += u * 11f
+            text("CANDLE LIGHTING", y, u * 3.2f, soft)
+            y += u * 8f
+            text(Store.dayTime(p.candles), y, u * 7.5f, Color.WHITE, Typeface.DEFAULT_BOLD)
+            y += u * 9f
+            text("SHABBAT ENDS", y, u * 3.2f, soft)
+            y += u * 8f
+            text(Store.dayTime(p.havdalah), y, u * 7.5f, Color.WHITE, Typeface.DEFAULT_BOLD)
+        } else {
+            val z = Store.zmanimToday(c)
+            text("תפילות היום", y, u * 7f, gold, serif)
+            if (z != null) {
+                fun t(ms: Long) = if (ms > 0) Store.time(ms) else "–"
+                y += u * 11f
+                text("SHACHARIS", y, u * 3.2f, soft)
+                y += u * 7f
+                text(t(z.netz) + " – " + t(z.sofTefillah), y, u * 6.2f, Color.WHITE, Typeface.DEFAULT_BOLD)
+                y += u * 9f
+                text("MINCHA", y, u * 3.2f, soft)
+                y += u * 7f
+                text(t(z.minchaGedola) + " – " + t(z.shkiah), y, u * 6.2f, Color.WHITE, Typeface.DEFAULT_BOLD)
+                y += u * 9f
+                text("MAARIV", y, u * 3.2f, soft)
+                y += u * 7f
+                text("from " + t(z.tzeit), y, u * 6.2f, Color.WHITE, Typeface.DEFAULT_BOLD)
+            } else {
+                y += u * 9f
+                text("Open Torah Daily to load times", y, u * 4f, Color.WHITE)
+            }
+        }
         val loc = Store.location(c)
         if (loc.isNotEmpty()) {
             y += u * 6f

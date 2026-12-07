@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart';
 import 'data.dart';
@@ -8,8 +9,16 @@ import 'native.dart';
 import 'reader.dart';
 import 'settings.dart';
 import 'theme.dart';
+import 'zmanim.dart';
 
 final settings = Settings();
+
+/// Text typed into the siddur search (Today's davening buttons fill this in).
+final siddurQuery = ValueNotifier<String>('');
+
+/// Today's Hebrew date, loaded once.
+Future<Map<String, dynamic>>? _hebToday;
+Future<Map<String, dynamic>> hebToday() => _hebToday ??= Hebcal.hebrewDate(DateTime.now());
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -43,7 +52,10 @@ class _HomeShellState extends State<HomeShell> {
   @override
   Widget build(BuildContext context) {
     final pages = [
-      TodayPage(onOpenSiddur: () => setState(() => _tab = 1)),
+      TodayPage(onOpenSiddur: (q) {
+        siddurQuery.value = q;
+        setState(() => _tab = 1);
+      }),
       const SiddurPage(),
       const TehillimPage(),
       const LearnPage(),
@@ -93,15 +105,24 @@ Widget sectionTitle(String t) => Padding(
           style: const TextStyle(color: gold, letterSpacing: 1.6, fontSize: 12, fontWeight: FontWeight.w700)),
     );
 
-void openReader(BuildContext context, String title, String ref) {
+void openReader(BuildContext context, String title, String ref,
+    {String? banner, List<Highlight> highlights = const [], String? doneLabel, VoidCallback? onDone}) {
   Navigator.of(context).push(MaterialPageRoute(
-      builder: (_) => ReaderScreen(title: title, ref: ref, showEnglish: settings.showEnglish)));
+      builder: (_) => ReaderScreen(
+            title: title,
+            ref: ref,
+            showEnglish: settings.showEnglish,
+            banner: banner,
+            highlights: highlights,
+            doneLabel: doneLabel,
+            onDone: onDone,
+          )));
 }
 
 // ---------------- Today ----------------
 
 class TodayPage extends StatefulWidget {
-  final VoidCallback onOpenSiddur;
+  final void Function(String query) onOpenSiddur;
   const TodayPage({super.key, required this.onOpenSiddur});
   @override
   State<TodayPage> createState() => _TodayPageState();
@@ -110,7 +131,6 @@ class TodayPage extends StatefulWidget {
 class _TodayPageState extends State<TodayPage> {
   List<Period>? _periods;
   Map<String, dynamic>? _hebDate;
-  List<Map<String, dynamic>>? _learning;
   String? _error;
   Timer? _tick;
 
@@ -131,20 +151,16 @@ class _TodayPageState extends State<TodayPage> {
 
   Future<void> _reload() async {
     try {
+      final h = await hebToday();
+      if (mounted) setState(() => _hebDate = h);
+    } catch (_) {}
+    try {
       final p = await Hebcal.periods(settings);
       await NativeBridge.sync(settings, p);
       if (mounted) setState(() { _periods = p; _error = null; });
     } catch (e) {
       if (mounted) setState(() => _error = 'Couldn\'t load Shabbat times. Check your connection.');
     }
-    try {
-      final h = await Hebcal.hebrewDate(DateTime.now());
-      if (mounted) setState(() => _hebDate = h);
-    } catch (_) {}
-    try {
-      final l = await Sefaria.calendar();
-      if (mounted) setState(() => _learning = l);
-    } catch (_) {}
   }
 
   Period? get _next {
@@ -155,18 +171,52 @@ class _TodayPageState extends State<TodayPage> {
     return null;
   }
 
-  String _tefillahNow() {
-    final h = DateTime.now().hour;
-    if (h < 12) return 'Shacharit';
-    if (h < 16) return 'Mincha';
-    return 'Maariv';
-  }
-
   @override
   Widget build(BuildContext context) {
     final now = DateTime.now();
     final next = _next;
-    final q = quoteForDate(now);
+    final z = zmanimFor(DateTime(now.year, now.month, now.day), settings.place.lat, settings.place.lon);
+    String t(DateTime? d) => d == null ? '–' : fmtTime(d);
+
+    // which tefillah is now
+    String current = 'Maariv';
+    if (z.sunrise != null && z.minchaGedola != null && z.sunset != null) {
+      if (now.isBefore(z.minchaGedola!) && now.hour >= 3) {
+        current = 'Shacharis';
+      } else if (now.isBefore(z.sunset!)) {
+        current = 'Mincha';
+      }
+    }
+
+    Widget tefillah(String name, String query, String times) {
+      final isNow = name == current;
+      return GlassCard(
+        onTap: () => widget.onOpenSiddur(query),
+        child: Row(children: [
+          Icon(Icons.menu_book, color: isNow ? gold : soft),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Row(children: [
+                Text(name, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                if (isNow) ...[
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(color: gold, borderRadius: BorderRadius.circular(10)),
+                    child: const Text('NOW', style: TextStyle(color: navy, fontSize: 11, fontWeight: FontWeight.w800)),
+                  ),
+                ],
+              ]),
+              const SizedBox(height: 2),
+              Text(times, style: const TextStyle(color: soft)),
+            ]),
+          ),
+          const Icon(Icons.chevron_right),
+        ]),
+      );
+    }
+
     return RefreshIndicator(
       onRefresh: _reload,
       child: ListView(
@@ -179,7 +229,11 @@ class _TodayPageState extends State<TodayPage> {
           if ((_hebDate?['hebrew'] ?? '') != '')
             Text(_hebDate!['hebrew'], textDirection: TextDirection.rtl,
                 style: const TextStyle(color: gold, fontSize: 18)),
-          sectionTitle('This Shabbat · ${settings.place.name}'),
+          sectionTitle('Davening today · ${settings.place.name}'),
+          tefillah('Shacharis', 'Shacharit', 'Sunrise ${t(z.sunrise)} · latest ${t(z.sofTefillah)}'),
+          tefillah('Mincha', 'Minch', 'From ${t(z.minchaGedola)} · before sunset ${t(z.sunset)}'),
+          tefillah('Maariv', 'Maariv', 'From nightfall ${t(z.tzeit)}'),
+          sectionTitle('This Shabbat'),
           GlassCard(
             child: _error != null
                 ? Text(_error!)
@@ -201,42 +255,11 @@ class _TodayPageState extends State<TodayPage> {
                         ],
                       ),
           ),
-          sectionTitle('Words for today'),
-          GlassCard(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('"${q.text}"',
-                  style: const TextStyle(fontSize: 19, height: 1.4, fontStyle: FontStyle.italic)),
-              const SizedBox(height: 8),
-              Text(q.source, style: const TextStyle(color: gold)),
-            ]),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(4, 10, 4, 0),
+            child: Text('Latest Shacharis is the GRA time (4 halachic hours after sunrise).',
+                style: TextStyle(color: soft, fontSize: 12)),
           ),
-          sectionTitle('Daven'),
-          GlassCard(
-            onTap: widget.onOpenSiddur,
-            child: Row(children: [
-              const Icon(Icons.menu_book, color: gold),
-              const SizedBox(width: 12),
-              Expanded(child: Text('Time for ${_tefillahNow()} · ${settings.nusach.name}',
-                  style: const TextStyle(fontSize: 16))),
-              const Icon(Icons.chevron_right),
-            ]),
-          ),
-          if ((_learning ?? []).isNotEmpty) ...[
-            sectionTitle('A little learning'),
-            for (final item in _learning!.take(4))
-              GlassCard(
-                onTap: () => openReader(context, item['title']?['en'] ?? '', item['ref'] ?? ''),
-                child: Row(children: [
-                  Expanded(
-                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      Text(item['title']?['en'] ?? '', style: const TextStyle(color: soft, fontSize: 13)),
-                      Text(item['displayValue']?['en'] ?? '', style: const TextStyle(fontSize: 16)),
-                    ]),
-                  ),
-                  const Icon(Icons.chevron_right),
-                ]),
-              ),
-          ],
         ],
       ),
     );
@@ -252,6 +275,45 @@ class _TodayPageState extends State<TodayPage> {
 
 // ---------------- Siddur ----------------
 
+/// Today's Shemoneh Esrei changes (rain or dew) for the chosen nusach.
+class AmidahToday {
+  final String banner;
+  final List<Highlight> highlights;
+  AmidahToday(this.banner, this.highlights);
+}
+
+AmidahToday amidahToday(Season s, bool ashkenaz) {
+  final lines = <String>[];
+  final h = <Highlight>[];
+  if (s.geshem) {
+    lines.add('Winter: say מַשִּׁיב הָרוּחַ וּמוֹרִיד הַגֶּשֶׁם');
+    h.add(const Highlight('מוריד הגשם', true));
+    h.add(const Highlight('מוריד הטל', false));
+  } else if (ashkenaz) {
+    lines.add('Summer: don\'t say מוֹרִיד הַגֶּשֶׁם (Ashkenaz says nothing in its place)');
+    h.add(const Highlight('מוריד הגשם', false));
+  } else {
+    lines.add('Summer: say מוֹרִיד הַטָּל, not מוֹרִיד הַגֶּשֶׁם');
+    h.add(const Highlight('מוריד הטל', true));
+    h.add(const Highlight('מוריד הגשם', false));
+  }
+  if (s.talUmatar) {
+    lines.add('Say וְתֵן טַל וּמָטָר לִבְרָכָה (rain), not וְתֵן בְּרָכָה');
+    h.add(const Highlight('טל ומטר', true));
+    h.add(const Highlight('ותן ברכה', false));
+  } else {
+    lines.add('Say וְתֵן בְּרָכָה, not וְתֵן טַל וּמָטָר');
+    h.add(const Highlight('ותן ברכה', true));
+    h.add(const Highlight('טל ומטר', false));
+  }
+  return AmidahToday('Today in Shemoneh Esrei:\n• ${lines.join('\n• ')}', h);
+}
+
+bool _isAmidah(List<String> path) => path.any((p) {
+      final l = p.toLowerCase();
+      return l.contains('amid') || l.contains('shemoneh') || l.contains('shmoneh');
+    });
+
 class SiddurPage extends StatefulWidget {
   const SiddurPage({super.key});
   @override
@@ -259,10 +321,17 @@ class SiddurPage extends StatefulWidget {
 }
 
 class _SiddurPageState extends State<SiddurPage> {
+  Season? _season;
+
   @override
   void initState() {
     super.initState();
     settings.addListener(_changed);
+    hebToday().then((h) {
+      if (mounted) {
+        setState(() => _season = seasonFor(DateTime.now(), (h['month'] ?? '') as String, (h['day'] ?? 1) as int));
+      }
+    }).catchError((_) {});
   }
 
   @override
@@ -276,6 +345,7 @@ class _SiddurPageState extends State<SiddurPage> {
   @override
   Widget build(BuildContext context) {
     final n = settings.nusach;
+    final amidah = _season == null ? null : amidahToday(_season!, settings.nusachIndex == 0);
     return Column(children: [
       Padding(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
@@ -298,27 +368,60 @@ class _SiddurPageState extends State<SiddurPage> {
       Expanded(
         child: n.sefariaTitle == null
             ? const SizedBox()
-            : SiddurTree(key: ValueKey(n.sefariaTitle), book: n.sefariaTitle!),
+            : SiddurTree(key: ValueKey(n.sefariaTitle), book: n.sefariaTitle!, amidah: amidah),
       ),
     ]);
   }
 }
 
-/// Loads the siddur's table of contents from Sefaria and lets you drill in.
+class _Entry {
+  final List<String> path;
+  final String he;
+  final Map<String, dynamic> node;
+  _Entry(this.path, this.he, this.node);
+}
+
+/// Loads the siddur's contents from Sefaria, with search, and lets you drill in.
 class SiddurTree extends StatefulWidget {
   final String book;
-  const SiddurTree({super.key, required this.book});
+  final AmidahToday? amidah;
+  const SiddurTree({super.key, required this.book, this.amidah});
   @override
   State<SiddurTree> createState() => _SiddurTreeState();
 }
 
 class _SiddurTreeState extends State<SiddurTree> {
   late Future<Map<String, dynamic>> _future;
+  final _search = TextEditingController();
+  List<_Entry> _all = [];
 
   @override
   void initState() {
     super.initState();
     _future = Sefaria.index(widget.book);
+    _search.text = siddurQuery.value;
+    siddurQuery.addListener(_fromToday);
+  }
+
+  @override
+  void dispose() {
+    siddurQuery.removeListener(_fromToday);
+    _search.dispose();
+    super.dispose();
+  }
+
+  void _fromToday() => setState(() => _search.text = siddurQuery.value);
+
+  void _flatten(List<Map<String, dynamic>> nodes, List<String> path) {
+    for (final node in nodes) {
+      if (node['default'] == true) {
+        _flatten(_children(node), path);
+        continue;
+      }
+      final p = [...path, nodeTitle(node, 'en')];
+      _all.add(_Entry(p, nodeTitle(node, 'he'), node));
+      _flatten(_children(node), p);
+    }
   }
 
   @override
@@ -333,7 +436,69 @@ class _SiddurTreeState extends State<SiddurTree> {
           return const Center(child: Text('Couldn\'t load the siddur. Check your connection.'));
         }
         final schema = snap.data!['schema'] as Map<String, dynamic>;
-        return NodeList(book: widget.book, path: const [], nodes: _children(schema));
+        if (_all.isEmpty) _flatten(_children(schema), const []);
+        final q = _search.text.trim().toLowerCase();
+        return Column(children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: TextField(
+              controller: _search,
+              onChanged: (_) => setState(() {}),
+              decoration: InputDecoration(
+                hintText: 'Search the siddur (e.g. Ashrei, Aleinu, ברכת המזון)',
+                prefixIcon: const Icon(Icons.search),
+                suffixIcon: q.isEmpty
+                    ? null
+                    : IconButton(
+                        icon: const Icon(Icons.close),
+                        onPressed: () {
+                          siddurQuery.value = '';
+                          setState(() => _search.clear());
+                        },
+                      ),
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+              ),
+            ),
+          ),
+          Expanded(
+            child: q.isEmpty
+                ? NodeList(book: widget.book, path: const [], nodes: _children(schema), amidah: widget.amidah)
+                : _results(q),
+          ),
+        ]);
+      },
+    );
+  }
+
+  Widget _results(String q) {
+    final hits = _all
+        .where((e) => e.path.join(' ').toLowerCase().contains(q) || e.he.contains(q))
+        .take(150)
+        .toList();
+    if (hits.isEmpty) return const Center(child: Text('Nothing found'));
+    return ListView.builder(
+      padding: const EdgeInsets.all(12),
+      itemCount: hits.length,
+      itemBuilder: (context, i) {
+        final e = hits[i];
+        final kids = _children(e.node);
+        return GlassCard(
+          onTap: () => openNode(context, widget.book, e.path, e.node, widget.amidah),
+          child: Row(children: [
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(e.path.last, style: const TextStyle(fontSize: 16)),
+                if (e.path.length > 1)
+                  Text(e.path.sublist(0, e.path.length - 1).join(' › '),
+                      style: const TextStyle(color: soft, fontSize: 12)),
+              ]),
+            ),
+            if (e.he.isNotEmpty)
+              Text(e.he, textDirection: TextDirection.rtl, style: const TextStyle(color: gold, fontSize: 15)),
+            const SizedBox(width: 6),
+            Icon(kids.isNotEmpty ? Icons.chevron_right : Icons.menu_book, size: 20, color: soft),
+          ]),
+        );
       },
     );
   }
@@ -353,11 +518,30 @@ String nodeTitle(Map<String, dynamic> node, String lang) {
   return (node['title'] ?? node['key'] ?? '') as String;
 }
 
+void openNode(BuildContext context, String book, List<String> path, Map<String, dynamic> node, AmidahToday? amidah) {
+  final kids = _children(node);
+  final title = path.isEmpty ? book : path.last;
+  if (kids.isNotEmpty) {
+    Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => Scaffold(
+        appBar: AppBar(title: Text(title)),
+        body: NodeList(book: book, path: path, nodes: kids, amidah: amidah),
+      ),
+    ));
+  } else {
+    final ref = [book, ...path].join(', ');
+    final isAmidah = amidah != null && _isAmidah(path);
+    openReader(context, title, ref,
+        banner: isAmidah ? amidah!.banner : null, highlights: isAmidah ? amidah!.highlights : const []);
+  }
+}
+
 class NodeList extends StatelessWidget {
   final String book;
   final List<String> path;
   final List<Map<String, dynamic>> nodes;
-  const NodeList({super.key, required this.book, required this.path, required this.nodes});
+  final AmidahToday? amidah;
+  const NodeList({super.key, required this.book, required this.path, required this.nodes, this.amidah});
 
   @override
   Widget build(BuildContext context) {
@@ -372,19 +556,7 @@ class NodeList extends StatelessWidget {
         final newPath = isDefault ? path : [...path, en];
         final kids = _children(node);
         return GlassCard(
-          onTap: () {
-            if (kids.isNotEmpty) {
-              Navigator.of(context).push(MaterialPageRoute(
-                builder: (_) => Scaffold(
-                  appBar: AppBar(title: Text(en)),
-                  body: NodeList(book: book, path: newPath, nodes: kids),
-                ),
-              ));
-            } else {
-              final ref = [book, ...newPath].join(', ');
-              openReader(context, en.isEmpty ? book : en, ref);
-            }
-          },
+          onTap: () => openNode(context, book, newPath, node, amidah),
           child: Row(children: [
             Expanded(child: Text(en.isEmpty ? 'Open' : en, style: const TextStyle(fontSize: 16))),
             if (he.isNotEmpty)
@@ -400,6 +572,15 @@ class NodeList extends StatelessWidget {
 
 // ---------------- Tehillim ----------------
 
+/// Which perakim are in a Sefaria ref like "Psalms 1-9" or "Psalms 119:1-96".
+List<int> perakimIn(String ref) {
+  final r = ref.replaceFirst('Psalms ', '');
+  if (r.contains(':')) return [int.parse(r.split(':').first)];
+  final parts = r.split('-').map(int.parse).toList();
+  if (parts.length == 1) return parts;
+  return [for (var i = parts[0]; i <= parts[1]; i++) i];
+}
+
 class TehillimPage extends StatefulWidget {
   const TehillimPage({super.key});
   @override
@@ -408,34 +589,104 @@ class TehillimPage extends StatefulWidget {
 
 class _TehillimPageState extends State<TehillimPage> {
   int? _hebDay;
+  Set<int> _done = {};
 
   @override
   void initState() {
     super.initState();
-    Hebcal.hebrewDate(DateTime.now()).then((h) {
+    hebToday().then((h) {
       if (mounted) setState(() => _hebDay = h['day'] as int?);
     }).catchError((_) {});
+    SharedPreferences.getInstance().then((p) {
+      final list = p.getStringList('tehillim_done') ?? [];
+      if (mounted) setState(() => _done = list.map(int.parse).toSet());
+    });
+  }
+
+  Future<void> _save() async {
+    final p = await SharedPreferences.getInstance();
+    await p.setStringList('tehillim_done', _done.map((e) => '$e').toList());
+  }
+
+  void _mark(List<int> perakim) {
+    setState(() => _done.addAll(perakim));
+    _save();
+  }
+
+  void _toggle(int i) {
+    setState(() => _done.contains(i) ? _done.remove(i) : _done.add(i));
+    _save();
+  }
+
+  Future<void> _reset() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Start again?'),
+        content: const Text('This clears all your ticks so you can say Tehillim from the start.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Start again')),
+        ],
+      ),
+    );
+    if (ok == true) {
+      setState(() => _done.clear());
+      _save();
+    }
+  }
+
+  void _open(String title, String ref) {
+    final perakim = perakimIn(ref);
+    openReader(context, title, ref,
+        doneLabel: perakim.length == 1 ? 'Said it – tick perek ${perakim.first}' : 'Said them – tick all ${perakim.length}',
+        onDone: () => _mark(perakim));
   }
 
   @override
   Widget build(BuildContext context) {
     final weekly = weeklyTehillim[DateTime.now().weekday]!;
     final monthly = _hebDay == null ? null : monthlyTehillim[_hebDay!];
+    final count = _done.length;
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
         sectionTitle('Today'),
         if (monthly != null)
           GlassCard(
-            onTap: () => openReader(context, 'Tehillim · day $_hebDay', monthly),
+            onTap: () => _open('Tehillim · day $_hebDay', monthly),
             child: _row('Monthly cycle · day $_hebDay', monthly.replaceAll('Psalms', 'Perakim'),
                 _hebDay == 29 ? 'If this month has 29 days, also say 145-150.' : null),
           ),
         GlassCard(
-          onTap: () => openReader(context, 'Tehillim · weekly', weekly),
+          onTap: () => _open('Tehillim · weekly', weekly),
           child: _row('Weekly cycle', weekly.replaceAll('Psalms', 'Perakim'), null),
         ),
-        sectionTitle('Say one perek'),
+        sectionTitle('My progress'),
+        GlassCard(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('$count of 150 said', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 8),
+            LinearProgressIndicator(
+              value: count / 150,
+              minHeight: 8,
+              color: Colors.green,
+              backgroundColor: navy,
+            ),
+            const SizedBox(height: 8),
+            Text(
+                count == 150
+                    ? 'Mazal tov, you\'ve finished all of Tehillim!'
+                    : 'Tap a perek to say it, then tap the tick at the bottom. Long-press a number to tick or untick it.',
+                style: const TextStyle(color: soft, fontSize: 12)),
+            if (count == 150) ...[
+              const SizedBox(height: 10),
+              FilledButton.icon(
+                  onPressed: _reset, icon: const Icon(Icons.restart_alt), label: const Text('Start again')),
+            ],
+          ]),
+        ),
+        const SizedBox(height: 10),
         GridView.count(
           crossAxisCount: 6,
           shrinkWrap: true,
@@ -446,11 +697,20 @@ class _TehillimPageState extends State<TehillimPage> {
             for (var i = 1; i <= 150; i++)
               InkWell(
                 borderRadius: BorderRadius.circular(12),
-                onTap: () => openReader(context, 'Tehillim $i', 'Psalms $i'),
+                onTap: () => _open('Tehillim $i', 'Psalms $i'),
+                onLongPress: () => _toggle(i),
                 child: Container(
                   alignment: Alignment.center,
-                  decoration: BoxDecoration(color: navyLight, borderRadius: BorderRadius.circular(12)),
-                  child: Text('$i'),
+                  decoration: BoxDecoration(
+                    color: _done.contains(i) ? Colors.green.shade700 : navyLight,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: _done.contains(i)
+                      ? Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                          const Icon(Icons.check, size: 14),
+                          Text('$i', style: const TextStyle(fontSize: 12)),
+                        ])
+                      : Text('$i'),
                 ),
               ),
           ],
@@ -627,9 +887,9 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         sectionTitle('Lock screen'),
         SwitchListTile(
-          title: const Text('Shabbat times on lock screen'),
-          subtitle: const Text('Sets a lock screen wallpaper with this week\'s times and a quote, '
-              'and updates it each week.'),
+          title: const Text('Davening times on lock screen'),
+          subtitle: const Text('Sets a lock screen wallpaper with today\'s davening times, updated every day. '
+              'On Fridays and Erev Yom Tov it shows candle lighting and havdalah instead.'),
           value: settings.autoWallpaper,
           onChanged: (v) async {
             await settings.update(autoWallpaper: v);
@@ -657,8 +917,8 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         const Padding(
           padding: EdgeInsets.all(6),
-          child: Text('Tip: add the "Torah Daily" widget to your home screen. It keeps the '
-              'lock screen and reminders up to date in the background.',
+          child: Text('The lock screen and reminder update by themselves in the background. '
+              'If your phone\'s battery saver stops them, set Torah Daily to "Don\'t optimise" in battery settings.',
               style: TextStyle(color: soft, fontSize: 12)),
         ),
         sectionTitle('About'),

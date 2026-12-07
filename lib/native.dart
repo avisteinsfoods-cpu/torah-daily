@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'api.dart';
 import 'data.dart';
 import 'settings.dart';
+import 'zmanim.dart';
 
 /// Talks to the Android side (widget, lock screen wallpaper, notification).
 class NativeBridge {
@@ -17,6 +18,7 @@ class NativeBridge {
       'autoWallpaper': s.autoWallpaper,
       'notify': s.fridayNotify,
       'periods': periods.map((p) => p.toJson()).toList(),
+      'days': zmanimRange(s.place.lat, s.place.lon).map((z) => z.toJson()).toList(),
       'quotes': quotes.map((q) => '${q.text}\n- ${q.source}').toList(),
     };
     try {
